@@ -1,6 +1,6 @@
 # CleanOverride
 
-![The macOS 27.3 Protection Override pill in the menu bar, with an arrow pointing at it](docs/pill.png)
+![How to hide the blue macOS 27.3 menu bar icon: an arrow points at the Protection Override pill](docs/card-landscape.png)
 
 Native Objective-C++ utility for macOS 27.3+ that hides Protection Override Live Activities and the persistent fallback menu bar icon without root, SIP changes, or external dependencies.
 
