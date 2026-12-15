@@ -4,6 +4,19 @@
 
 Native Objective-C++ utility for macOS 27.3+ that hides Protection Override Live Activities and the persistent fallback menu bar icon without root, SIP changes, or external dependencies.
 
+## Screenshots
+
+The pill CleanOverride hides, a blue stacked-layers icon with a count of apps:
+
+![The Protection Override pill in the macOS 27.3 menu bar, with an arrow pointing at it](docs/pill-with-arrow.webp)
+
+The fallback icon macOS shows when Live Activities are off, and the same menu bar after CleanOverride:
+
+![The fallback Protection Override icon in the menu bar](docs/menubar-fallback-icon.webp)
+![The menu bar with CleanOverride running, icon hidden](docs/menubar-after.webp)
+
+Arrow: "Curved Arrow" from NIH BioArt (public domain), via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Curved_Arrow_(NIH_BioArt_628596).svg).
+
 ## Install
 
 ```bash
