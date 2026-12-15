@@ -1,0 +1,37 @@
+# CleanOverride
+
+Native Objective-C++ utility for macOS 27.3+ that hides Protection Override Live Activities and the persistent fallback menu bar icon without root, SIP changes, or external dependencies.
+
+## Single-Command Enable & Disable
+
+From this directory:
+
+```bash
+# Enable (builds if needed, installs /Applications/CleanOverride.app, starts LaunchAgent, hides Live Activities)
+./cleanoverride.sh enable
+
+# Disable (stops & removes LaunchAgent, restores Live Activities)
+./cleanoverride.sh disable
+```
+
+Once installed, you can also run the `cleanoverride` CLI directly from anywhere:
+
+```bash
+cleanoverride enable     # Enable hiding (supports daemon flags like --now-playing)
+cleanoverride disable    # Disable hiding and restore Live Activities
+cleanoverride status     # Check API availability, LaunchAgent state, and detected apps
+cleanoverride grant      # Optional: enable Clock -> Notification Center & 1-click Now Playing
+cleanoverride uninstall  # Remove /Applications/CleanOverride.app and CLI symlink
+```
+
+## Daemon Options
+
+Pass options to `enable` or `daemon`:
+
+- `--now-playing` — Show a native play icon (`play.circle`) while audio is playing to open Apple's Now Playing popover
+- `--live-only` — Only auto-hide Live Activities (do not hide the fallback menu bar icon)
+- `--menubar-only` — Only hide the fallback menu bar icon (do not auto-hide new Live Activities)
+- `--exclude <BUNDLE_ID>` — Hide an additional app's menu bar icon (repeatable)
+- `--allow <BUNDLE_ID>` — Force-keep a background helper's menu bar icon (repeatable)
+- `--no-clock-passthrough` — Disable clock click to Notification Center replay
+- `--verbose` — Log daemon events to stderr
