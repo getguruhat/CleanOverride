@@ -2,7 +2,16 @@
 
 Native Objective-C++ utility for macOS 27.3+ that hides Protection Override Live Activities and the persistent fallback menu bar icon without root, SIP changes, or external dependencies.
 
-## Single-Command Enable & Disable
+## Install
+
+```bash
+brew install --cask getguruhat/tap/cleanoverride
+cleanoverride enable
+```
+
+Not notarized: if macOS blocks the first launch, click Open Anyway in System Settings > Privacy & Security.
+
+## Build from source: Single-Command Enable & Disable
 
 From this directory:
 
