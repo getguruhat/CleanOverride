@@ -27,7 +27,7 @@ extern char **environ;
 
 namespace {
 
-constexpr const char *kVersion = "0.1.0";
+constexpr const char *kVersion = "0.2.0";
 constexpr const char *kDefaultExcludedBundleID = "com.apple.accessibility.AXVisualSupportAgent";
 constexpr const char *kAgentLabel = "io.cleanoverride.agent";
 
@@ -584,6 +584,18 @@ struct DaemonConfig {
 @property (nonatomic, strong, nullable) dispatch_source_t sigtermSource;
 @end
 
+// Opens the settings window in its own process. The background agent is the same app bundle, so
+// double-clicking the app while the agent runs reaches the agent as a "reopen" event.
+static void spawn_window_process() {
+    NSString *exe = NSBundle.mainBundle.executablePath;
+    if (exe.length == 0) return;
+    signal(SIGCHLD, SIG_IGN);
+    const char *path = exe.UTF8String;
+    char *args[] = {const_cast<char *>(path), const_cast<char *>("gui"), nullptr};
+    pid_t pid = 0;
+    posix_spawn(&pid, path, nullptr, nullptr, args, environ);
+}
+
 @implementation CleanOverrideDaemonController
 
 - (instancetype)initWithConfig:(const DaemonConfig &)cfg {
@@ -634,6 +646,12 @@ struct DaemonConfig {
 - (void)logError:(NSString *)msg {
     fprintf(stderr, "[cleanoverride] error: %s\n", msg.UTF8String);
     fflush(stderr);
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender; (void)flag;
+    spawn_window_process();
+    return NO;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -2010,11 +2028,213 @@ static void print_usage() {
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Settings window: a simple on/off switch for people who do not use the Terminal.
+// ---------------------------------------------------------------------------
+static NSString *const kGuideURL = @"https://guruhat.com/guides/hide-macos-27-3-menu-bar-icon/";
+
+@interface CleanOverrideWindowController : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@property (nonatomic, strong) NSWindow *window;
+@property (nonatomic, strong) NSSwitch *toggle;
+@property (nonatomic, strong) NSTextField *statusTitle;
+@property (nonatomic, strong) NSTextField *statusDetail;
+@property (nonatomic, strong) NSTextField *note;
+@property (nonatomic, strong) NSView *dot;
+@property (nonatomic, strong) NSTimer *timer;
+@property (nonatomic, strong) NSButton *installButton;
+@property (nonatomic, assign) BOOL busy;
+@end
+
+static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color, NSRect frame) {
+    NSTextField *l = [NSTextField wrappingLabelWithString:text];
+    l.font = [NSFont systemFontOfSize:size weight:weight];
+    l.textColor = color;
+    l.frame = frame;
+    return l;
+}
+
+@implementation CleanOverrideWindowController
+
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+    (void)n;
+    NSRect frame = NSMakeRect(0, 0, 460, 440);
+    self.window = [[NSWindow alloc] initWithContentRect:frame
+        styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
+        backing:NSBackingStoreBuffered defer:NO];
+    self.window.title = @"CleanOverride";
+    self.window.delegate = self;
+    self.window.releasedWhenClosed = NO;
+    NSView *v = self.window.contentView;
+
+    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(32, 352, 64, 64)];
+    icon.image = NSApp.applicationIconImage;
+    [v addSubview:icon];
+    [v addSubview:make_label(@"CleanOverride", 24, NSFontWeightBold, NSColor.labelColor, NSMakeRect(108, 382, 320, 30))];
+    [v addSubview:make_label(@"Hide the blue pill that macOS 27.3 adds to your menu bar.", 13,
+        NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(108, 350, 320, 34))];
+
+    NSBox *card = [[NSBox alloc] initWithFrame:NSMakeRect(32, 214, 396, 106)];
+    card.boxType = NSBoxCustom;
+    card.cornerRadius = 14;
+    card.borderWidth = 1;
+    card.borderColor = NSColor.separatorColor;
+    card.fillColor = NSColor.controlBackgroundColor;
+    card.titlePosition = NSNoTitle;
+    card.contentViewMargins = NSZeroSize;
+    [v addSubview:card];
+
+    self.dot = [[NSView alloc] initWithFrame:NSMakeRect(22, 72, 14, 14)];
+    self.dot.wantsLayer = YES;
+    self.dot.layer.cornerRadius = 7;
+    [card.contentView addSubview:self.dot];
+    self.statusTitle = make_label(@"", 17, NSFontWeightSemibold, NSColor.labelColor, NSMakeRect(44, 66, 250, 24));
+    [card.contentView addSubview:self.statusTitle];
+    self.statusDetail = make_label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(22, 14, 350, 44));
+    [card.contentView addSubview:self.statusDetail];
+
+    self.toggle = [[NSSwitch alloc] initWithFrame:NSMakeRect(324, 62, 50, 28)];
+    self.toggle.target = self;
+    self.toggle.action = @selector(toggled:);
+    [card.contentView addSubview:self.toggle];
+
+    self.note = make_label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(32, 126, 396, 70));
+    [v addSubview:self.note];
+
+    self.installButton = [NSButton buttonWithTitle:@"Install in Applications" target:self action:@selector(installInApplications:)];
+    self.installButton.frame = NSMakeRect(28, 100, 190, 30);
+    self.installButton.bezelStyle = NSBezelStyleRounded;
+    self.installButton.keyEquivalent = @"\r";
+    [v addSubview:self.installButton];
+    NSButton *guide = [NSButton buttonWithTitle:@"How it works" target:self action:@selector(openGuide:)];
+    guide.frame = NSMakeRect(28, 64, 130, 28);
+    [v addSubview:guide];
+    [v addSubview:make_label([NSString stringWithFormat:@"Version %s · Free and open source", kVersion], 11,
+        NSFontWeightRegular, NSColor.tertiaryLabelColor, NSMakeRect(32, 20, 396, 16))];
+
+    [self refresh];
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:2.0 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
+    [self.window center];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.window makeKeyAndOrderFront:nil];
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return YES; }
+
+- (BOOL)isInstalledLocation {
+    NSString *p = NSBundle.mainBundle.bundlePath;
+    return [p hasPrefix:@"/Applications/"] || [p hasPrefix:[NSHomeDirectory() stringByAppendingPathComponent:@"Applications/"]];
+}
+
+- (void)refresh {
+    if (self.busy) return;
+    const auto &api = lib_accessibility_api();
+    BOOL apiOK = (api.get_hidden != nullptr && api.set_hidden != nullptr);
+    BOOL on = launchagent_is_installed() && launchagent_is_loaded();
+    self.toggle.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    self.toggle.enabled = apiOK;
+    NSString *detail = nil;
+    NSString *note = @"Turn it on and the pill stays hidden, even after you restart your Mac. Turn it off and everything goes back to normal. Your apps keep all their permissions either way.";
+    if (!apiOK) {
+        self.statusTitle.stringValue = @"Not available on this Mac";
+        self.dot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
+        detail = @"CleanOverride needs macOS 27.3 or later.";
+    } else if (on) {
+        self.statusTitle.stringValue = @"The pill is hidden";
+        self.dot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
+        NSUInteger n = collect_detected_clients().count;
+        detail = [NSString stringWithFormat:@"CleanOverride is running in the background. %lu app%@ detected with this permission.",
+                  (unsigned long)n, n == 1 ? @"" : @"s"];
+    } else {
+        self.statusTitle.stringValue = @"The pill is showing";
+        self.dot.layer.backgroundColor = NSColor.systemOrangeColor.CGColor;
+        detail = @"Turn the switch on to hide the blue pill and the extra menu bar icon.";
+    }
+    if (![self isInstalledLocation]) {
+        note = @"First install CleanOverride in your Applications folder. It will reopen from there, ready to use.";
+        self.toggle.enabled = NO;
+    }
+    self.installButton.hidden = [self isInstalledLocation];
+    self.note.frame = NSMakeRect(32, [self isInstalledLocation] ? 126 : 140, 396, [self isInstalledLocation] ? 70 : 60);
+    self.statusDetail.stringValue = detail;
+    self.note.stringValue = note;
+}
+
+- (void)toggled:(NSSwitch *)sender {
+    BOOL wantOn = sender.state == NSControlStateValueOn;
+    self.busy = YES;
+    self.toggle.enabled = NO;
+    self.statusTitle.stringValue = wantOn ? @"Hiding…" : @"Restoring…";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int rc = 0;
+        if (wantOn) {
+            NSString *exec = resolve_install_executable();
+            NSString *plist = nil;
+            if (!exec || !install_launchagent(exec, {}, &plist)) rc = 1;
+            else cmd_set_live_activity({}, true, true);
+        } else {
+            NSString *removed = nil;
+            if (!uninstall_launchagent(&removed)) rc = 1;
+            cmd_set_live_activity({}, false, true);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            [self refresh];
+            if (rc != 0) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = @"Something went wrong";
+                a.informativeText = @"CleanOverride could not change this setting. Try again, or restart your Mac and open the app once more.";
+                [a runModal];
+            }
+        });
+    });
+}
+
+- (void)installInApplications:(id)sender {
+    (void)sender;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dest = @"/Applications/CleanOverride.app";
+    NSError *err = nil;
+    if ([fm fileExistsAtPath:dest]) [fm removeItemAtPath:dest error:&err];
+    if (![fm copyItemAtPath:NSBundle.mainBundle.bundlePath toPath:dest error:&err]) {
+        NSAlert *a = [NSAlert new];
+        a.messageText = @"Could not install in Applications";
+        a.informativeText = @"Drag CleanOverride into your Applications folder yourself, then open it from there.";
+        [a runModal];
+        return;
+    }
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dest]];
+    [NSApp terminate:nil];
+}
+
+- (void)openGuide:(id)sender {
+    (void)sender;
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:kGuideURL]];
+}
+
+@end
+
+static int run_window() {
+    NSApplication *app = [NSApplication sharedApplication];
+    [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+    CleanOverrideWindowController *controller = [CleanOverrideWindowController new];
+    app.delegate = controller;
+    [app run];
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        // Double-clicked from Finder (no arguments, no Terminal): open the window.
+        bool finderLaunch = argc < 2 || (argc == 2 && strncmp(argv[1], "-psn_", 5) == 0);
+        if (finderLaunch && !isatty(STDOUT_FILENO)) {
+            return run_window();
+        }
         if (argc < 2) {
             print_usage();
             return 0;
+        }
+        if (std::string(argv[1]) == "gui") {
+            return run_window();
         }
 
         std::string cmd = argv[1];

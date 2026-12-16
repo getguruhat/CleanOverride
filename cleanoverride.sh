@@ -36,6 +36,8 @@ ensure_installed() {
 
   mkdir -p "${stage_dir}/CleanOverride.app/Contents/MacOS"
   cp "${ROOT_DIR}/Info.plist" "${stage_dir}/CleanOverride.app/Contents/Info.plist"
+  mkdir -p "${stage_dir}/CleanOverride.app/Contents/Resources"
+  cp "${ROOT_DIR}/assets/AppIcon.icns" "${stage_dir}/CleanOverride.app/Contents/Resources/AppIcon.icns"
   cp "${ROOT_DIR}/build/cleanoverride" "${stage_dir}/CleanOverride.app/Contents/MacOS/cleanoverride"
   chmod 0755 "${stage_dir}/CleanOverride.app/Contents/MacOS/cleanoverride"
 

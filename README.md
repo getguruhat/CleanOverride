@@ -8,6 +8,10 @@ Native Objective-C++ utility for macOS 27.3+ that hides Protection Override Live
 
 ## Install
 
+**No Terminal?** Download the disk image from the [latest release](https://github.com/getguruhat/CleanOverride/releases/latest), open it, and double-click CleanOverride. Click "Install in Applications", then turn the switch on.
+
+**With Homebrew:**
+
 ```bash
 brew install --cask getguruhat/tap/cleanoverride
 cleanoverride enable
