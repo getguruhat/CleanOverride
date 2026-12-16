@@ -2033,6 +2033,12 @@ static void print_usage() {
 // ---------------------------------------------------------------------------
 static NSString *const kGuideURL = @"https://guruhat.com/guides/hide-macos-27-3-menu-bar-icon/";
 
+@interface AboutLinkTarget : NSObject
++ (instancetype)shared;
+- (void)openDonation:(id)sender;
+- (void)showAbout:(id)sender;
+@end
+
 @interface CleanOverrideWindowController : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) NSSwitch *toggle;
@@ -2069,9 +2075,9 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
     NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(32, 352, 64, 64)];
     icon.image = NSApp.applicationIconImage;
     [v addSubview:icon];
-    [v addSubview:make_label(@"CleanOverride", 24, NSFontWeightBold, NSColor.labelColor, NSMakeRect(108, 382, 320, 30))];
+    [v addSubview:make_label(@"CleanOverride", 24, NSFontWeightBold, NSColor.labelColor, NSMakeRect(108, 382, 280, 30))];
     [v addSubview:make_label(@"Hide the blue pill that macOS 27.3 adds to your menu bar.", 13,
-        NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(108, 350, 320, 34))];
+        NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(108, 350, 280, 34))];
 
     NSBox *card = [[NSBox alloc] initWithFrame:NSMakeRect(32, 214, 396, 106)];
     card.boxType = NSBoxCustom;
@@ -2100,6 +2106,12 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
     self.note = make_label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(32, 126, 396, 70));
     [v addSubview:self.note];
 
+    NSButton *info = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"info" accessibilityDescription:@"About CleanOverride"]
+        target:[AboutLinkTarget shared] action:@selector(showAbout:)];
+    info.frame = NSMakeRect(396, 384, 32, 28);
+    info.bezelStyle = NSBezelStyleRounded;
+    info.toolTip = @"About CleanOverride";
+    [v addSubview:info];
     self.installButton = [NSButton buttonWithTitle:@"Install in Applications" target:self action:@selector(installInApplications:)];
     self.installButton.frame = NSMakeRect(28, 100, 190, 30);
     self.installButton.bezelStyle = NSBezelStyleRounded;
@@ -2213,11 +2225,114 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
 
 @end
 
+// About window, laid out like the other GuruHat apps: icon, name, version, tagline, support link.
+static NSWindow *g_aboutWindow = nil;
+
+static NSTextField *centered_label(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color) {
+    NSTextField *l = [NSTextField wrappingLabelWithString:text];
+    l.font = [NSFont systemFontOfSize:size weight:weight];
+    l.textColor = color;
+    l.alignment = NSTextAlignmentCenter;
+    l.preferredMaxLayoutWidth = 334;
+    return l;
+}
+
+static void show_about_window() {
+    if (g_aboutWindow) {
+        [g_aboutWindow makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 390, 372)
+        styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+        backing:NSBackingStoreBuffered defer:NO];
+    w.title = @"About CleanOverride";
+    w.releasedWhenClosed = NO;
+
+    NSImageView *icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [icon.widthAnchor constraintEqualToConstant:88].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:88].active = YES;
+
+    NSTextField *name = centered_label(@"CleanOverride", 22, NSFontWeightBold, NSColor.labelColor);
+    NSTextField *version = centered_label([NSString stringWithFormat:@"Version %s", kVersion], 13,
+        NSFontWeightRegular, NSColor.secondaryLabelColor);
+    NSTextField *summary = centered_label(@"Hides the blue Protection Override pill and the extra menu bar icon that macOS 27.3 adds.",
+        15, NSFontWeightSemibold, NSColor.labelColor);
+    NSTextField *tagline = centered_label(@"A GuruHat tool", 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+
+    NSBox *divider = [NSBox new];
+    divider.boxType = NSBoxSeparator;
+    [divider.widthAnchor constraintEqualToConstant:334].active = YES;
+
+    NSButton *support = [NSButton buttonWithTitle:@"Support CleanOverride" target:nil action:nil];
+    support.image = [NSImage imageWithSystemSymbolName:@"heart.fill" accessibilityDescription:nil];
+    support.imagePosition = NSImageLeft;
+    support.bezelStyle = NSBezelStyleRounded;
+    support.target = [AboutLinkTarget shared];
+    support.action = @selector(openDonation:);
+    [support.widthAnchor constraintEqualToConstant:334].active = YES;
+
+    NSTextField *thanks = centered_label(@"Thank you for supporting this project!", 11,
+        NSFontWeightRegular, NSColor.secondaryLabelColor);
+
+    NSStackView *stack = [NSStackView stackViewWithViews:@[icon, name, version, summary, tagline, divider, support, thanks]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeCenterX;
+    stack.spacing = 12;
+    stack.edgeInsets = NSEdgeInsetsMake(28, 28, 28, 28);
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    NSView *content = w.contentView;
+    [content addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+        [stack.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [stack.widthAnchor constraintEqualToConstant:390]]];
+
+    g_aboutWindow = w;
+    [w center];
+    [w makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+@implementation AboutLinkTarget
++ (instancetype)shared {
+    static AboutLinkTarget *t; static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [AboutLinkTarget new]; });
+    return t;
+}
+- (void)openDonation:(id)sender {
+    (void)sender;
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:
+        @"https://www.paypal.com/donate/?hosted_button_id=FHGYWD46722JS"]];
+}
+- (void)showAbout:(id)sender { (void)sender; show_about_window(); }
+@end
+
 static int run_window() {
     NSApplication *app = [NSApplication sharedApplication];
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
     CleanOverrideWindowController *controller = [CleanOverrideWindowController new];
     app.delegate = controller;
+    NSMenu *bar = [NSMenu new];
+    NSMenuItem *appItem = [NSMenuItem new];
+    [bar addItem:appItem];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"CleanOverride"];
+    NSMenuItem *aboutItem = [appMenu addItemWithTitle:@"About CleanOverride" action:@selector(showAbout:) keyEquivalent:@""];
+    aboutItem.target = [AboutLinkTarget shared];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"Hide CleanOverride" action:@selector(hide:) keyEquivalent:@"h"];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"Quit CleanOverride" action:@selector(terminate:) keyEquivalent:@"q"];
+    appItem.submenu = appMenu;
+    NSMenuItem *winItem = [NSMenuItem new];
+    [bar addItem:winItem];
+    NSMenu *winMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+    [winMenu addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [winMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    winItem.submenu = winMenu;
+    app.mainMenu = bar;
+    app.windowsMenu = winMenu;
     [app run];
     return 0;
 }
