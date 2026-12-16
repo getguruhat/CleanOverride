@@ -6,6 +6,8 @@
 
 Native Objective-C++ utility for macOS 27.3+ that hides Protection Override Live Activities and the persistent fallback menu bar icon without root, SIP changes, or external dependencies.
 
+<p align="center"><img src="docs/app-window.png" alt="The CleanOverride window with the switch on: The pill is hidden" width="420"></p>
+
 ## Install
 
 **No Terminal?** Download the disk image from the [latest release](https://github.com/getguruhat/CleanOverride/releases/latest), open it, and double-click CleanOverride. Click "Install in Applications", then turn the switch on.
