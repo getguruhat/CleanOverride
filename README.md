@@ -21,6 +21,12 @@ cleanoverride enable
 
 Not notarized: if macOS blocks the first launch, click Open Anyway in System Settings > Privacy & Security.
 
+## Permission
+
+To hide the menu bar icon, CleanOverride needs to be added under **System Settings > Privacy & Security > System & App Protection Override** (run `cleanoverride grant`, or click **Allow CleanOverride** in the window). Hiding the icon stops the clock from opening Notification Center, and CleanOverride replays your click to open it, which needs this permission. Until it has it, the icon stays visible.
+
+The app is not notarized, so after an update you may need to remove it from that list and add it again.
+
 ## Build from source: Single-Command Enable & Disable
 
 From this directory:
@@ -39,7 +45,7 @@ Once installed, you can also run the `cleanoverride` CLI directly from anywhere:
 cleanoverride enable     # Enable hiding (supports daemon flags like --now-playing)
 cleanoverride disable    # Disable hiding and restore Live Activities
 cleanoverride status     # Check API availability, LaunchAgent state, and detected apps
-cleanoverride grant      # Optional: enable Clock -> Notification Center & 1-click Now Playing
+cleanoverride grant      # Allow CleanOverride in System Settings (needed to hide the menu bar icon)
 cleanoverride uninstall  # Remove /Applications/CleanOverride.app and CLI symlink
 ```
 
@@ -52,5 +58,5 @@ Pass options to `enable` or `daemon`:
 - `--menubar-only` — Only hide the fallback menu bar icon (do not auto-hide new Live Activities)
 - `--exclude <BUNDLE_ID>` — Hide an additional app's menu bar icon (repeatable)
 - `--allow <BUNDLE_ID>` — Force-keep a background helper's menu bar icon (repeatable)
-- `--no-clock-passthrough` — Disable clock click to Notification Center replay
+- `--no-clock-passthrough` — Hide the icon without permission; clicking the clock then no longer opens Notification Center
 - `--verbose` — Log daemon events to stderr

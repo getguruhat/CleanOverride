@@ -27,7 +27,7 @@ extern char **environ;
 
 namespace {
 
-constexpr const char *kVersion = "0.2.0";
+constexpr const char *kVersion = "0.3.0";
 constexpr const char *kDefaultExcludedBundleID = "com.apple.accessibility.AXVisualSupportAgent";
 constexpr const char *kAgentLabel = "io.cleanoverride.agent";
 
@@ -541,6 +541,37 @@ struct DaemonConfig {
     std::vector<std::string> allowed_bundles;
 };
 
+// The running agent records its own Accessibility permission here. Asking AXIsProcessTrusted()
+// from `status` or the window answers for that process (or the Terminal), not for the agent.
+static NSString *agent_state_path() {
+    return [NSHomeDirectory() stringByAppendingPathComponent:
+            @"Library/Application Support/CleanOverride/agent-state.plist"];
+}
+
+// nil when no live agent has recorded its state.
+static NSDictionary * _Nullable read_agent_state() {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:agent_state_path()];
+    pid_t pid = [state[@"pid"] intValue];
+    if (pid <= 0 || kill(pid, 0) != 0) return nil;
+    return state;
+}
+
+// True when the agent is keeping the icon visible until it gets the permission.
+static BOOL agent_needs_permission() {
+    NSDictionary *state = read_agent_state();
+    return [state[@"needs_permission"] boolValue];
+}
+
+static void open_permission_settings() {
+    NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    NSURL *url = [NSURL URLWithString:
+        @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"];
+    if (url) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+}
+
 @interface CleanOverrideDaemonController : NSObject <NSApplicationDelegate>
 @property (nonatomic, assign) BOOL hideMenubar;
 @property (nonatomic, assign) BOOL autoHideLiveActivity;
@@ -577,7 +608,10 @@ struct DaemonConfig {
 @property (nonatomic, copy, nullable) AudioObjectPropertyListenerBlock audioDeviceListenerBlock;
 
 @property (nonatomic, strong) NSMutableArray<id> *workspaceObservers;
+@property (nonatomic, assign) BOOL observingRunningApps;
 @property (nonatomic, strong, nullable) id clockMonitor;
+@property (nonatomic, strong, nullable) NSTimer *permissionTimer;
+@property (nonatomic, strong, nullable) NSDictionary *writtenState;
 @property (nonatomic, assign) int eventTapNotifyToken;
 @property (nonatomic, strong, nullable) dispatch_source_t liveSweepTimer;
 @property (nonatomic, strong, nullable) dispatch_source_t sigintSource;
@@ -595,6 +629,8 @@ static void spawn_window_process() {
     pid_t pid = 0;
     posix_spawn(&pid, path, nullptr, nullptr, args, environ);
 }
+
+static void *kRunningAppsContext = &kRunningAppsContext;
 
 @implementation CleanOverrideDaemonController
 
@@ -686,6 +722,16 @@ static void spawn_window_process() {
         }
     }
 
+    [self refreshPermissionState];
+    self.permissionTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                            target:self
+                                                          selector:@selector(refreshPermissionState)
+                                                          userInfo:nil
+                                                           repeats:YES];
+    if (self.hideMenubar && ![self mayHideMenubar]) {
+        [self logError:@"no Accessibility permission: keeping the menu bar icon so the clock still opens Notification Center. Run `cleanoverride grant`."];
+    }
+
     if (self.verbose) {
         [self logInfo:[NSString stringWithFormat:@"daemon active (live_auto_hide=%d, hide_menubar=%d, clock_passthrough=%d, now_playing=%d, ax_trusted=%d)",
                        self.autoHideLiveActivity,
@@ -710,6 +756,10 @@ static void spawn_window_process() {
     self.hasClickedClockFrame = NO;
     self.liftedForNowPlaying = NO;
 
+    [self.permissionTimer invalidate];
+    self.permissionTimer = nil;
+    [[NSFileManager defaultManager] removeItemAtPath:agent_state_path() error:nil];
+
     [self cancelNowPlayingAudioTimers];
     [self removeAudioOutputListeners];
 
@@ -733,6 +783,13 @@ static void spawn_window_process() {
     if (self.clockMonitor) {
         [NSEvent removeMonitor:self.clockMonitor];
         self.clockMonitor = nil;
+    }
+
+    if (self.observingRunningApps) {
+        [[NSWorkspace sharedWorkspace] removeObserver:self
+                                           forKeyPath:@"runningApplications"
+                                              context:kRunningAppsContext];
+        self.observingRunningApps = NO;
     }
 
     NSNotificationCenter *ws = [NSWorkspace sharedWorkspace].notificationCenter;
@@ -891,8 +948,41 @@ static void spawn_window_process() {
     }
 }
 
+// Hiding the icon stops the clock from opening Notification Center, and only the click replay
+// (which needs Accessibility) makes up for it. --no-clock-passthrough opts out of that.
+- (BOOL)mayHideMenubar {
+    return !self.clockPassthrough || AXIsProcessTrusted();
+}
+
+- (void)refreshPermissionState {
+    if (!self.running) return;
+    BOOL trusted = AXIsProcessTrusted() ? YES : NO;
+    BOOL needs = self.hideMenubar && ![self mayHideMenubar];
+    NSDictionary *state = @{ @"pid": @(getpid()), @"ax_trusted": @(trusted), @"needs_permission": @(needs) };
+    if (![state isEqualToDictionary:self.writtenState]) {
+        NSString *path = agent_state_path();
+        [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        if ([state writeToFile:path atomically:YES]) self.writtenState = state;
+    }
+    // Apply once permission arrives, lift if it is taken away.
+    if (self.hideMenubar && menubar_framework_available() && (needs ? self.activeAssertion != nil : self.activeAssertion == nil)) {
+        [self applyRestrictionForce:YES];
+    }
+}
+
 - (void)applyRestrictionForce:(BOOL)force {
     if (!self.running || !self.hideMenubar || self.temporarilyLifted) return;
+    if (![self mayHideMenubar]) {
+        self.generation += 1;
+        if (self.activeAssertion) {
+            [self invalidateAssertion:self.activeAssertion];
+            self.activeAssertion = nil;
+        }
+        return;
+    }
 
     NSArray<NSString *> *bundles = [self buildAllowedBundleIdentifiers];
     if (!force && self.activeAssertion != nil && [bundles isEqualToArray:self.currentBundles]) {
@@ -958,7 +1048,29 @@ static void spawn_window_process() {
     }
 }
 
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+    if (context != kRunningAppsContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    __weak CleanOverrideDaemonController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf applyRestrictionForce:NO];
+    });
+}
+
 - (void)installWorkspaceObservers {
+    // The launch and quit notifications below are not posted for menu-bar-only (LSUIElement)
+    // apps. Observing runningApplications catches those too, so their icons get allowed.
+    [[NSWorkspace sharedWorkspace] addObserver:self
+                                    forKeyPath:@"runningApplications"
+                                       options:0
+                                       context:kRunningAppsContext];
+    self.observingRunningApps = YES;
+
     NSNotificationCenter *ws = [NSWorkspace sharedWorkspace].notificationCenter;
     __weak CleanOverrideDaemonController *weakSelf = self;
 
@@ -1382,13 +1494,7 @@ static void spawn_window_process() {
 
 - (void)menuGrantAccess:(id)sender {
     (void)sender;
-    NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
-    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-    NSURL *url = [NSURL URLWithString:
-        @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"];
-    if (url) {
-        [[NSWorkspace sharedWorkspace] openURL:url];
-    }
+    open_permission_settings();
 }
 
 - (void)menuRevealNativeBarTemporarily:(id)sender {
@@ -1886,7 +1992,9 @@ static int cmd_status(bool json) {
     const auto &api = lib_accessibility_api();
     bool liveAPI = (api.get_hidden != nullptr && api.set_hidden != nullptr);
     bool menubarAPI = menubar_framework_available() ? true : false;
-    bool axTrusted = AXIsProcessTrusted() ? true : false;
+    NSDictionary *agentState = read_agent_state();
+    bool axKnown = agentState != nil;
+    bool axTrusted = [agentState[@"ax_trusted"] boolValue];
     bool agentInstalled = launchagent_is_installed() ? true : false;
     bool agentLoaded = launchagent_is_loaded() ? true : false;
 
@@ -1917,7 +2025,7 @@ static int cmd_status(bool json) {
                json_escape(bundleID.UTF8String).c_str(),
                liveAPI ? "true" : "false",
                menubarAPI ? "true" : "false",
-               axTrusted ? "true" : "false",
+               !axKnown ? "null" : (axTrusted ? "true" : "false"),
                agentInstalled ? "true" : "false",
                agentLoaded ? "true" : "false",
                items.c_str());
@@ -1929,8 +2037,15 @@ static int cmd_status(bool json) {
     printf("  Bundle ID:            %s\n", bundleID.length > 0 ? bundleID.UTF8String : "(none)");
     printf("  Live Activity API:    %s\n", liveAPI ? "available" : "unavailable");
     printf("  MenuBarClientCore:    %s\n", menubarAPI ? "available" : "unavailable");
-    printf("  AX Clock Passthrough: %s\n",
-           axTrusted ? "granted" : "not granted (optional; run `cleanoverride grant`)");
+    const char *axText = "unknown (the agent is not running)";
+    if (axKnown && axTrusted) {
+        axText = "granted";
+    } else if (axKnown) {
+        axText = [agentState[@"needs_permission"] boolValue]
+            ? "not granted: the menu bar icon stays visible (run `cleanoverride grant`)"
+            : "not granted";
+    }
+    printf("  Agent Accessibility:  %s\n", axText);
     printf("  LaunchAgent:          %s (%s)\n\n",
            agentInstalled ? "installed" : "not installed",
            agentLoaded ? "running" : "stopped");
@@ -2012,7 +2127,7 @@ static void print_usage() {
         "    hide [CLIENT_ID ...]      Hide Live Activity for all detected apps (or specified IDs)\n"
         "    show [CLIENT_ID ...]      Restore Live Activity for all detected apps (or specified IDs)\n"
         "    daemon [OPTIONS]          Run invisible background agent (auto-hide + menu bar hider)\n"
-        "    grant                     Prompt & open System Settings for clock-click passthrough\n"
+        "    grant                     Open System Settings to allow CleanOverride (needed to hide the icon)\n"
         "    install [DAEMON_OPTS]     Install and start LaunchAgent (~/Library/LaunchAgents/%s.plist)\n"
         "    uninstall                 Stop and remove LaunchAgent\n\n"
         "DAEMON OPTIONS:\n"
@@ -2021,7 +2136,7 @@ static void print_usage() {
         "    --menubar-only            Only hide fallback menu bar icon (do not auto-hide new Live Activities)\n"
         "    --exclude <BUNDLE_ID>     Hide an additional menu bar bundle ID (repeatable)\n"
         "    --allow <BUNDLE_ID>       Force-keep a background helper's menu bar icon (repeatable)\n"
-        "    --no-clock-passthrough    Do not replay clock clicks to Notification Center\n"
+        "    --no-clock-passthrough    Hide the icon without permission (the clock stops opening Notification Center)\n"
         "    --verbose                 Print daemon events to stderr\n",
         kVersion, kAgentLabel);
 }
@@ -2048,6 +2163,7 @@ static NSString *const kGuideURL = @"https://guruhat.com/guides/hide-macos-27-3-
 @property (nonatomic, strong) NSView *dot;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, strong) NSButton *installButton;
+@property (nonatomic, strong) NSButton *allowButton;
 @property (nonatomic, assign) BOOL busy;
 @end
 
@@ -2117,6 +2233,11 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
     self.installButton.bezelStyle = NSBezelStyleRounded;
     self.installButton.keyEquivalent = @"\r";
     [v addSubview:self.installButton];
+    self.allowButton = [NSButton buttonWithTitle:@"Allow CleanOverride…" target:self action:@selector(allowAccess:)];
+    self.allowButton.frame = self.installButton.frame;
+    self.allowButton.bezelStyle = NSBezelStyleRounded;
+    self.allowButton.hidden = YES;
+    [v addSubview:self.allowButton];
     NSButton *guide = [NSButton buttonWithTitle:@"How it works" target:self action:@selector(openGuide:)];
     guide.frame = NSMakeRect(28, 64, 130, 28);
     [v addSubview:guide];
@@ -2150,6 +2271,11 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
         self.statusTitle.stringValue = @"Not available on this Mac";
         self.dot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
         detail = @"CleanOverride needs macOS 27.3 or later.";
+    } else if (on && agent_needs_permission()) {
+        self.statusTitle.stringValue = @"Permission needed";
+        self.dot.layer.backgroundColor = NSColor.systemOrangeColor.CGColor;
+        detail = @"The extra menu bar icon stays until you allow CleanOverride, so your clock keeps working.";
+        note = @"Click Allow CleanOverride, then add it with the + button under System & App Protection Override. If it is already listed, remove it and add it again.";
     } else if (on) {
         self.statusTitle.stringValue = @"The pill is hidden";
         self.dot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
@@ -2166,7 +2292,9 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
         self.toggle.enabled = NO;
     }
     self.installButton.hidden = [self isInstalledLocation];
-    self.note.frame = NSMakeRect(32, [self isInstalledLocation] ? 126 : 140, 396, [self isInstalledLocation] ? 70 : 60);
+    self.allowButton.hidden = !([self isInstalledLocation] && on && agent_needs_permission());
+    BOOL buttonRow = !self.installButton.hidden || !self.allowButton.hidden;
+    self.note.frame = NSMakeRect(32, buttonRow ? 140 : 126, 396, buttonRow ? 60 : 70);
     self.statusDetail.stringValue = detail;
     self.note.stringValue = note;
 }
@@ -2216,6 +2344,11 @@ static NSTextField *make_label(NSString *text, CGFloat size, NSFontWeight weight
     }
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dest]];
     [NSApp terminate:nil];
+}
+
+- (void)allowAccess:(id)sender {
+    (void)sender;
+    open_permission_settings();
 }
 
 - (void)openGuide:(id)sender {
@@ -2400,19 +2533,13 @@ int main(int argc, const char *argv[]) {
                 fprintf(stderr, "error: unexpected arguments for grant\n");
                 return 2;
             }
-            NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
-            BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-            NSURL *url = [NSURL URLWithString:
-                @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"];
-            if (url) {
-                [[NSWorkspace sharedWorkspace] openURL:url];
+            if ([read_agent_state()[@"ax_trusted"] boolValue]) {
+                printf("The CleanOverride agent already has this permission.\n");
+                return 0;
             }
-            if (trusted) {
-                printf("Accessibility / System & App Protection Override is already granted.\n");
-            } else {
-                printf("Opened System Settings -> Privacy & Security -> System & App Protection Override.\n");
-                printf("Enable CleanOverride so clicking the menu bar clock still opens Notification Center.\n");
-            }
+            open_permission_settings();
+            printf("Opened System Settings -> Privacy & Security -> System & App Protection Override.\n");
+            printf("Add CleanOverride with the + button (if it is already listed, remove it and add it again).\n");
             return 0;
         }
         if (cmd == "install" || cmd == "enable") {
@@ -2432,6 +2559,7 @@ int main(int argc, const char *argv[]) {
             if (cmd == "enable") {
                 cmd_set_live_activity({}, true, true);
             }
+            printf("The menu bar icon is hidden once CleanOverride has permission: run `cleanoverride grant`.\n");
             return 0;
         }
         if (cmd == "uninstall" || cmd == "disable") {
